@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>BloqueCraft VR</title>
+<link rel="manifest" href="manifest.json" crossorigin="use-credentials">
+<meta name="theme-color" content="#1d2b1d">
+<link rel="icon" href="icon-192.png">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#000;font-family:sans-serif;color:#fff;touch-action:none;user-select:none}
+canvas#c{width:100%;height:100%;display:block}
+#menu{position:fixed;inset:0;background:#1d2b1d;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:10px;font-size:14px;z-index:5}
+button{font-size:17px;padding:10px 22px;border:3px solid #222;background:#777;color:#fff;border-radius:4px}
+.hud{position:fixed;top:0;height:100%;width:50%;pointer-events:none;display:none}
+.hud b{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font:24px monospace;text-shadow:0 0 3px #000}
+.hud span{position:absolute;left:50%;bottom:16%;transform:translateX(-50%);background:#0009;padding:4px 10px;font-size:13px;white-space:nowrap}
+#pad{position:fixed;left:0;right:0;bottom:2px;display:none;flex-wrap:wrap;justify-content:center;gap:6px}
+#adj{position:fixed;left:50%;top:8px;transform:translateX(-50%);display:none;flex-wrap:wrap;justify-content:center;gap:6px;width:min(94%,420px)}
+#adj button{font-size:14px;padding:10px}
+#pad button{font-size:12px;padding:6px 10px;opacity:.55}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="hud" id="h1" style="left:0"><b>+</b><span></span></div>
+<div class="hud" id="h2" style="left:50%"><b>+</b><span></span></div>
+<div id="pad"><button data-a="walk">Caminar</button><button data-a="jump">Saltar</button><button data-a="break">Romper</button><button data-a="place">Poner</button><button data-a="next">Bloque</button><button data-a="center">Centrar</button><button data-a="adjust">⚙ Ajustar</button></div>
+<div id="adj"><button data-a="join">Juntar</button><button data-a="split">Separar</button><button data-a="small">Más chico</button><button data-a="big">Más grande</button><button data-a="reset">Restablecer</button><button data-a="adjust">✔ Listo</button></div>
+<div id="hurt" style="position:fixed;inset:0;background:#c00;opacity:0;pointer-events:none"></div>
+<div id="menu">
+<h2 style="margin:0">⛏ BloqueCraft VR</h2>
+<div>Mando PS5: stick izq. caminar · stick der. girar · ✕ saltar<br>R2 romper · L2 poner · L1/R1 cambiar bloque · Options centrar</div>
+<button id="vr">Jugar en VR (pantalla dividida)</button>
+<button id="flat">Probar sin lentes</button>
+</div>
+<script>
+const $=id=>document.getElementById(id), cv=$('c');
+function showError(m){let d=$('err');if(!d){d=document.createElement('div');d.id='err';d.style.cssText='position:fixed;left:0;right:0;top:0;background:#a00;color:#fff;font:12px monospace;padding:6px;z-index:20';document.body.appendChild(d)}d.textContent='Error: '+m}
+addEventListener('error',e=>showError(e.message));addEventListener('unhandledrejection',e=>showError(e.reason&&e.reason.message||e.reason));
+cv.addEventListener('webglcontextlost',()=>showError('el celular se quedó sin memoria de video, recarga la página'));
+const gl=cv.getContext('webgl',{antialias:false});
+const W=64,H=32,D=64;
+const world=new Uint8Array(W*H*D);
+const idx=(x,y,z)=>x+W*(z+D*y);
+const get=(x,y,z)=>{if(x<0||z<0||x>=W||z>=D||y<0)return 3;if(y>=H)return 0;return world[idx(x,y,z)]};
+const NAMES=['','Pasto','Tierra','Piedra','Madera','Hojas','Tablas','Arena'];
+
+/* terreno */
+function height(x,z){return Math.floor(10+3*Math.sin(x*.13)+3*Math.cos(z*.11)+1.5*Math.sin((x+z)*.23))}
+let seed=7;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+for(let x=0;x<W;x++)for(let z=0;z<D;z++){const h=height(x,z);for(let y=0;y<=h;y++)world[idx(x,y,z)]=h<9&&y>h-3?7:y==h?1:y>h-4?2:3}
+for(let i=0;i<55;i++){
+  const x=3+Math.floor(rnd()*(W-6)),z=3+Math.floor(rnd()*(D-6)),h=height(x,z);
+  if(h<9||(Math.abs(x-32)<4&&Math.abs(z-32)<4))continue;
+  for(let dx=-2;dx<=2;dx++)for(let dz=-2;dz<=2;dz++)for(let dy=3;dy<=6;dy++){
+    const r=dy>4?1:2;if(Math.abs(dx)<=r&&Math.abs(dz)<=r&&!(Math.abs(dx)==2&&Math.abs(dz)==2))world[idx(x+dx,h+dy,z+dz)]=5}
+  for(let y=1;y<=4;y++)world[idx(x,h+y,z)]=4;
+}
+
+/* texturas pixeladas: 0 pasto arriba,1 pasto lado,2 tierra,3 piedra,4 tronco,5 hojas,6 tablas,7 arena */
+const atlas=document.createElement('canvas');atlas.width=256;atlas.height=16;
+const g=atlas.getContext('2d');
+const COL=[[95,170,60],[134,96,67],[134,96,67],[128,128,128],[105,80,48],[55,125,45],[175,140,85],[220,205,150]];
+for(let t=0;t<8;t++)for(let x=0;x<16;x++)for(let y=0;y<16;y++){
+  let c=COL[t],k=.82+rnd()*.3;
+  if(t==1&&y<3+(x*7%3))c=COL[0];
+  if(t==4&&x%4==0)k*=.7;
+  if(t==6&&(y%4==0||(x+(y>>2)*5)%11==0))k*=.65;
+  g.fillStyle=`rgb(${c[0]*k|0},${c[1]*k|0},${c[2]*k|0})`;g.fillRect(t*16+x,y,1,1);
+}
+[[183,131,101],[255,225,70],[0,168,168],[90,150,70],[62,50,150],[15,25,15]].forEach((c,i)=>{g.fillStyle=`rgb(${c})`;g.fillRect((8+i)*16,0,16,16)});
+const TILE={1:[0,1,2],2:[2,2,2],3:[3,3,3],4:[6,4,6],5:[5,5,5],6:[6,6,6],7:[7,7,7]};
+
+/* shaders */
+function prog(vs,fs){const p=gl.createProgram();for(const[t,s]of[[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw gl.getShaderInfoLog(o);gl.attachShader(p,o)}gl.linkProgram(p);return p}
+const wp=prog(`attribute vec3 p;attribute vec3 t;uniform mat4 m;varying vec2 v;varying float s,d;
+void main(){gl_Position=m*vec4(p,1.);v=t.xy;s=t.z;d=gl_Position.w;}`,
+`precision mediump float;uniform sampler2D a;varying vec2 v;varying float s,d;
+void main(){vec3 c=texture2D(a,v).rgb*s;gl_FragColor=vec4(mix(c,vec3(.55,.75,1.),clamp((d-24.)/24.,0.,1.)),1.);}`);
+/* distorsion para lentes */
+const lp=prog(`attribute vec2 p;varying vec2 v;void main(){v=p;gl_Position=vec4(p,0.,1.);}`,
+`precision mediump float;uniform sampler2D a;uniform float k;varying vec2 v;
+void main(){float r=dot(v,v);vec2 u=v*(1.+k*r)/(1.+k)*.5+.5;
+if(u.x<0.||u.y<0.||u.x>1.||u.y>1.)gl_FragColor=vec4(0.,0.,0.,1.);else gl_FragColor=texture2D(a,u);}`);
+
+function texture(filter){const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);for(const q of[gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,q,filter);for(const q of[gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,q,gl.CLAMP_TO_EDGE);return t}
+const atlasTex=texture(gl.NEAREST);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,atlas);
+
+/* mallas por chunk */
+const FACES=[
+ [[1,0,0],[[1,0,1],[1,0,0],[1,1,0],[1,1,1]],.8],
+ [[-1,0,0],[[0,0,0],[0,0,1],[0,1,1],[0,1,0]],.8],
+ [[0,1,0],[[0,1,1],[1,1,1],[1,1,0],[0,1,0]],1],
+ [[0,-1,0],[[0,0,0],[1,0,0],[1,0,1],[0,0,1]],.5],
+ [[0,0,1],[[0,0,1],[1,0,1],[1,1,1],[0,1,1]],.65],
+ [[0,0,-1],[[1,0,0],[0,0,0],[0,1,0],[1,1,0]],.65]];
+const UV=[[0,1],[1,1],[1,0],[0,0]], chunks=[];
+function build(cx,cz){
+  const a=[];
+  for(let x=cx*16;x<cx*16+16;x++)for(let z=cz*16;z<cz*16+16;z++)for(let y=0;y<H;y++){
+    const b=world[idx(x,y,z)];if(!b)continue;
+    FACES.forEach(([n,q,s],f)=>{
+      if(get(x+n[0],y+n[1],z+n[2]))return;
+      const tile=TILE[b][f==2?0:f==3?2:1];
+      for(const i of[0,1,2,0,2,3])a.push(x+q[i][0],y+q[i][1],z+q[i][2],(tile*16+.05+UV[i][0]*15.9)/256,.003+UV[i][1]*.994,s);
+    });
+  }
+  const c=chunks[cx+cz*4]||(chunks[cx+cz*4]={b:gl.createBuffer()});
+  gl.bindBuffer(gl.ARRAY_BUFFER,c.b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(a),gl.STATIC_DRAW);c.n=a.length/6;
+}
+for(let x=0;x<4;x++)for(let z=0;z<4;z++)build(x,z);
+
+/* matrices (por columnas) */
+function mul(a,b){const r=new Array(16);for(let c=0;c<4;c++)for(let l=0;l<4;l++){let s=0;for(let k=0;k<4;k++)s+=a[k*4+l]*b[c*4+k];r[c*4+l]=s}return r}
+const rx=a=>{const c=Math.cos(a),s=Math.sin(a);return[1,0,0,0, 0,c,s,0, 0,-s,c,0, 0,0,0,1]};
+const ry=a=>{const c=Math.cos(a),s=Math.sin(a);return[c,0,-s,0, 0,1,0,0, s,0,c,0, 0,0,0,1]};
+const rz=a=>{const c=Math.cos(a),s=Math.sin(a);return[c,s,0,0, -s,c,0,0, 0,0,1,0, 0,0,0,1]};
+
+/* jugador y controles */
+const P={x:32.5,y:height(32,32)+1,z:32.5,vy:0,ground:false};
+let yaw=0,pitch=-.15,gyro=null,sel=1,vr=true,walking=false,rot;
+const R=Math.PI/180;
+addEventListener('deviceorientation',e=>{if(e.alpha!=null)gyro=e});
+function camRot(){
+  if(!gyro)return mul(ry(yaw),rx(pitch));
+  const o=((screen.orientation&&screen.orientation.angle)||window.orientation||0)*R;
+  return mul(ry(yaw),mul(ry(gyro.alpha*R),mul(rx(gyro.beta*R),mul(rz(-gyro.gamma*R),mul(rx(-Math.PI/2),rz(-o))))));
+}
+function ray(){
+  let px=P.x,py=P.y+1.6,pz=P.z,prev=null;const dx=-rot[8],dy=-rot[9],dz=-rot[10];
+  for(let t=0;t<6;t+=.02){
+    const c=[Math.floor(px+dx*t),Math.floor(py+dy*t),Math.floor(pz+dz*t)];
+    if(c[1]<H&&get(...c))return{hit:c,prev};
+    prev=c;
+  }
+}
+function edit(place){
+  const r=ray();if(!r)return;const c=place?r.prev:r.hit;if(!c)return;
+  const[x,y,z]=c;
+  if(x<0||z<0||x>=W||z>=D||y<1||y>=H)return;
+  if(place&&x+1>P.x-.3&&x<P.x+.3&&z+1>P.z-.3&&z<P.z+.3&&y+1>P.y&&y<P.y+1.75)return;
+  setBlock(x,y,z,place?sel:0);
+}
+function setBlock(x,y,z,v){
+  world[idx(x,y,z)]=v;
+  const cx=x>>4,cz=z>>4;build(cx,cz);
+  if(x%16==0&&cx)build(cx-1,cz);if(x%16==15&&cx<3)build(cx+1,cz);
+  if(z%16==0&&cz)build(cx,cz-1);if(z%16==15&&cz<3)build(cx,cz+1);
+}
+const cycle=d=>sel=(sel-1+d+7)%7+1;
+function jump(){if(P.ground)P.vy=8}
+function center(){ if(gyro){const m=camRot();yaw-=Math.atan2(m[8],m[10])}else{yaw=0;pitch=0} }
+let sep=0,size=1;
+try{const a=JSON.parse(localStorage.getItem('lentes'));if(a){sep=+a[0]||0;size=+a[1]||1}}catch(e){}
+function lens(ds,dz){
+  sep=Math.max(-.2,Math.min(.2,sep+ds));size=Math.max(.6,Math.min(1,size+dz));
+  try{localStorage.setItem('lentes',JSON.stringify([sep,size]))}catch(e){}
+}
+const acts={adjust:()=>{const a=$('adj');a.style.display=a.style.display=='flex'?'none':'flex'},reset:()=>lens(-sep,1-size),join:()=>lens(-.02,0),split:()=>lens(.02,0),small:()=>lens(0,-.05),big:()=>lens(0,.05),walk:()=>walking=!walking,jump,break:()=>edit(false),place:()=>edit(true),next:()=>cycle(1),center};
+document.querySelectorAll('#pad button,#adj button').forEach(b=>b.onpointerdown=()=>acts[b.dataset.a]());
+let drag=null;
+cv.onpointerdown=e=>drag=[e.clientX,e.clientY];
+cv.onpointermove=e=>{if(!drag)return;yaw+=(e.clientX-drag[0])*.005;if(!gyro)pitch=Math.max(-1.5,Math.min(1.5,pitch+(e.clientY-drag[1])*.005));drag=[e.clientX,e.clientY]};
+cv.onpointerup=cv.onpointercancel=()=>drag=null;
+const keys={};
+onkeydown=e=>{keys[e.code]=1;if(e.code=='Space')jump();if(e.code=='KeyQ')edit(false);if(e.code=='KeyE')edit(true);if(e.code=='KeyR')cycle(1)};
+onkeyup=e=>keys[e.code]=0;
+let old=[];
+/* pasos: marchar en el lugar mueve al jugador */
+let base=9.8,smooth=9.8,high=false,lastStep=-9999,steps=0,walkUntil=0;
+addEventListener('devicemotion',e=>{
+  const g=e.accelerationIncludingGravity;if(!g||g.x==null)return;
+  const m=Math.hypot(g.x,g.y,g.z),now=performance.now();
+  smooth+=(m-smooth)*.3;base+=(m-base)*.02;
+  const d=smooth-base;
+  if(!high&&d>1.1&&now-lastStep>280){
+    high=true;steps=now-lastStep<900?steps+1:1;lastStep=now;
+    if(steps>=2)walkUntil=now+750;
+  }else if(d<.3)high=false;
+});
+const stepping=()=>performance.now()<walkUntil;
+function input(dt){
+  let f=(walking||stepping()?1:0)+(keys.KeyW||0)-(keys.KeyS||0), s=(keys.KeyD||0)-(keys.KeyA||0);
+  const gp=[...(navigator.getGamepads?navigator.getGamepads():[])].find(p=>p);
+  if(gp){
+    const dz=v=>Math.abs(v||0)>.18?v:0;
+    f-=dz(gp.axes[1]);s+=dz(gp.axes[0]);
+    yaw-=dz(gp.axes[2])*2.2*dt;
+    if(!gyro)pitch=Math.max(-1.5,Math.min(1.5,pitch-dz(gp.axes[3])*1.8*dt));
+    const now=gp.buttons.map(b=>b.pressed),tap=i=>now[i]&&!old[i];
+    if(now[0])jump();if(tap(7))edit(false);if(tap(6))edit(true);if(tap(5))cycle(1);if(tap(4))cycle(-1);if(tap(9))center();
+    old=now;
+  }
+  return[f,s];
+}
+function solid(x,y,z){
+  for(let i=Math.floor(x-.3);i<=Math.floor(x+.3);i++)
+  for(let j=Math.floor(y);j<=Math.floor(y+1.75);j++)
+  for(let k=Math.floor(z-.3);k<=Math.floor(z+.3);k++)if(j<H&&get(i,j,k))return true;
+  return false;
+}
+function physics(dt,f,s){
+  let fx=-rot[8],fz=-rot[10];const l=Math.hypot(fx,fz)||1;fx/=l;fz/=l;
+  const mx=(fx*f-fz*s)*4.3*dt,mz=(fz*f+fx*s)*4.3*dt;
+  if(!solid(P.x+mx,P.y,P.z))P.x+=mx;else if(f>0)jump();
+  if(!solid(P.x,P.y,P.z+mz))P.z+=mz;else if(f>0)jump();
+  P.vy-=24*dt;const ny=P.y+P.vy*dt;P.ground=false;
+  if(!solid(P.x,ny,P.z))P.y=ny;else{if(P.vy<0){P.ground=true;P.y=Math.floor(P.y+.001)}P.vy=0}
+}
+
+/* manos con la camara trasera */
+const CDN='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const MODEL='https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+const REACH=4.5; /* cuanto se alarga el brazo dentro del juego */
+const BONES=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+let video=null,detector=null,hands=[],handMsg='',lastDetect=0,lastVideo=-1,loading=false,handBuf=null;
+async function startHands(){
+  if(loading)return;loading=true;
+  try{
+    handMsg='Permite la cámara…';
+    const stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:480},height:{ideal:360}}});
+    video=document.createElement('video');video.muted=true;video.playsInline=true;
+    video.style.cssText='position:fixed;left:0;top:0;width:2px;height:2px;opacity:.01;pointer-events:none';
+    document.body.appendChild(video);video.srcObject=stream;await video.play();
+  }catch(e){handMsg='Sin cámara: revisa el permiso';loading=false;return}
+  try{
+    handMsg='Cargando manos…';
+    const v=await import(CDN+'/vision_bundle.mjs');
+    const files=await v.FilesetResolver.forVisionTasks(CDN+'/wasm');
+    const make=d=>v.HandLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:MODEL,delegate:d},runningMode:'VIDEO',numHands:2});
+    try{detector=await make('GPU')}catch(e){detector=await make('CPU')}
+    handMsg='';
+    startPose(v,files);
+  }catch(e){handMsg='No cargaron las manos (internet)';loading=false}
+}
+function detect(now){
+  if(!detector||now-lastDetect<70||video.readyState<2||video.currentTime==lastVideo)return;
+  const dt=Math.min(.25,(now-lastDetect)/1000);lastDetect=now;lastVideo=video.currentTime;
+  let res;try{res=detector.detectForVideo(video,now)}catch(e){return}
+  const vw=video.videoWidth,vh=video.videoHeight,f=Math.max(vw,vh)/2/Math.tan(32*R),next=[],free=[...hands];
+  (res.landmarks||[]).forEach((lm,i)=>{
+    const w=res.worldLandmarks[i];
+    /* distancia segun el tamaño aparente de la mano */
+    let real=0,seen=0;
+    for(const[a,b]of BONES){real+=Math.hypot(w[a].x-w[b].x,w[a].y-w[b].y);seen+=Math.hypot((lm[a].x-lm[b].x)*vw,(lm[a].y-lm[b].y)*vh)}
+    const far=f*real/(seen||1);if(far>.85)return;
+    const dist=Math.max(.15,far);
+    let pts=lm.map((p,j)=>{const z=Math.max(.1,dist+w[j].z);return[(p.x-.5)*vw/f*z,-(p.y-.5)*vh/f*z,z]});
+    let old=null,best=.25;
+    for(const h of free){const d=Math.hypot(h.pts[0][0]-pts[0][0],h.pts[0][1]-pts[0][1],h.pts[0][2]-pts[0][2]);if(d<best){best=d;old=h}}
+    let speed=0,cool=0;
+    if(old){
+      free.splice(free.indexOf(old),1);
+      pts=pts.map((p,j)=>p.map((q,k)=>old.pts[j][k]+(q-old.pts[j][k])*.65));
+      /* rapidez de la mano respecto a la cabeza: girar la cabeza no cuenta */
+      for(const j of[0,5,9,17])speed=Math.max(speed,Math.hypot(pts[j][0]-old.pts[j][0],pts[j][1]-old.pts[j][1],pts[j][2]-old.pts[j][2])/dt);
+      cool=old.cool;
+    }
+    next.push({pts,speed,cool,seen:now,touch:false});
+  });
+  for(const h of free)if(now-h.seen<250){h.speed=0;next.push(h)}
+  hands=next;
+}
+const toWorld=p=>[0,1,2].map(i=>(i==0?P.x:i==1?P.y+1.6:P.z)+(rot[i]*p[0]+rot[4+i]*p[1]-rot[8+i]*p[2])*REACH);
+const norm=v=>{const l=Math.hypot(...v)||1;return v.map(q=>q/l)};
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+/* punto del brazo: t = a lo largo (desde los nudillos hacia atras), u y v = a los lados */
+const armPoint=(h,t,u,v)=>[0,1,2].map(i=>h.front[i]-h.axis[i]*t*.21*REACH+h.side[i]*u*.065*REACH+h.up[i]*v*.065*REACH);
+let lastHands=0;
+function updateHands(now){
+  detect(now);
+  const k=Math.min(1,(now-lastHands)/70);lastHands=now;
+  for(const h of hands){
+    /* movimiento suave entre una foto de la camara y la siguiente */
+    h.show=h.show?h.show.map((p,j)=>p.map((q,i)=>q+(h.pts[j][i]-q)*k)):h.pts;
+    const w=h.show.map(toWorld);h.world=w;
+    h.axis=norm(w[9].map((q,i)=>q-w[0][i]));
+    const across=w[17].map((q,i)=>q-w[5][i]),d=across.reduce((t,q,i)=>t+q*h.axis[i],0);
+    h.side=norm(across.map((q,i)=>q-h.axis[i]*d));
+    h.up=cross(h.axis,h.side);
+    h.front=w[9].map((q,i)=>q+h.axis[i]*.025*REACH);
+    let hit=null;
+    for(const[t,u,v]of[[0,0,0],[0,.5,.5],[0,-.5,.5],[0,.5,-.5],[0,-.5,-.5],[.3,0,0],[.6,0,0]]){
+      const c=armPoint(h,t,u,v).map(Math.floor);
+      if(c[1]>=1&&c[1]<H&&c[0]>=0&&c[2]>=0&&c[0]<W&&c[2]<D&&get(...c)){hit=c;break}
+    }
+    h.touch=!!hit;
+    if(hit&&h.speed>.35&&now>h.cool){
+      setBlock(...hit,0);h.cool=now+450;h.speed=0;h.touch=false;
+      if(navigator.vibrate)navigator.vibrate(40);
+    }
+  }
+}
+function armBox(a,h,t0,t1,tile){
+  const u=(tile*16+8)/256;
+  FACES.forEach(([n,q,light])=>{for(const i of[0,1,2,0,2,3]){const[x,y,z]=q[i];a.push(...armPoint(h,z?t0:t1,x-.5,y-.5),u,.5,light)}});
+}
+function buildHands(){
+  const a=[];
+  for(const h of hands){armBox(a,h,0,.65,h.touch?9:8);armBox(a,h,.65,1,10)}
+  if(!handBuf)handBuf=gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER,handBuf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(a),gl.DYNAMIC_DRAW);
+  return a.length/6;
+}
+
+/* personas = zombis */
+const POSE='https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
+let poser=null,zombie=null,lastPose=0,zBuf=null,knock=[0,0],lastHit=-9999;
+async function startPose(v,files){
+  const make=d=>v.PoseLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:POSE,delegate:d},runningMode:'VIDEO',numPoses:1});
+  try{try{poser=await make('GPU')}catch(e){poser=await make('CPU')}}catch(e){handMsg='No cargó el zombi (internet)'}
+}
+const floorAt=(x,z)=>{let y=Math.min(H-1,Math.floor(P.y)+2);while(y<H&&get(Math.floor(x),y,Math.floor(z)))y++;while(y>0&&!get(Math.floor(x),y-1,Math.floor(z)))y--;return y};
+function detectPose(now){
+  if(!poser||now-lastPose<160||now==lastDetect||video.readyState<2)return;
+  const dt=(now-lastPose)/1000;lastPose=now;
+  let res;try{res=poser.detectForVideo(video,now)}catch(e){return}
+  const lm=res.landmarks&&res.landmarks[0];if(!lm)return;
+  const w=res.worldLandmarks[0],vw=video.videoWidth,vh=video.videoHeight,f=Math.max(vw,vh)/2/Math.tan(32*R);
+  const seen=i=>(lm[i].visibility??1)>.5;
+  if(!seen(11)||!seen(12))return;
+  const dists=[[11,12],[11,23],[12,24]].filter(([a,b])=>seen(a)&&seen(b)).map(([a,b])=>f*Math.hypot(w[a].x-w[b].x,w[a].y-w[b].y)/(Math.hypot((lm[a].x-lm[b].x)*vw,(lm[a].y-lm[b].y)*vh)||1));
+  const dist=Math.min(...dists);
+  if(dist<.6||dist>12)return; /* muy cerca suele ser tu propio brazo */
+  const side=((lm[11].x+lm[12].x)/2-.5)*vw/f*dist;
+  let fx=-rot[8],fz=-rot[10];const l=Math.hypot(fx,fz)||1;fx/=l;fz/=l;
+  const inside=(q,m)=>Math.max(.5,Math.min(m-.5,q));
+  const x=inside(P.x+fx*dist-fz*side,W),z=inside(P.z+fz*dist+fx*side,D);
+  const old=zombie&&now-zombie.seen<1500?zombie:null;
+  /* brazos: hombro a muñeca, y que tanto estan estirados hacia ti */
+  const arms=[[11,15],[12,16]].map(([s,m])=>seen(m)?norm([w[m].x-w[s].x,w[s].y-w[m].y,w[s].z-w[m].z]):[0,-1,0]);
+  const ext=[[11,15],[12,16]].map(([s,m])=>seen(m)?w[s].z-w[m].z:0);
+  const punch=old&&dist<2.5&&ext.some((e,i)=>e>.25&&(e-old.ext[i])/Math.max(dt,.1)>.7);
+  zombie={tx:x,tz:z,x:old?old.x:x,z:old?old.z:z,y:old?old.y:floorAt(x,z),arms,ext,seen:now,dist};
+  if(punch&&now-lastHit>1500){
+    lastHit=now;knock=[-fx*9,-fz*9];if(P.ground)P.vy=5;
+    if(navigator.vibrate)navigator.vibrate([120,60,120]);
+  }
+}
+function obox(a,o,ax,ay,az,tile){
+  const u=(tile*16+8)/256;
+  FACES.forEach(([n,q,light])=>{for(const i of[0,1,2,0,2,3]){const[x,y,z]=q[i];for(let k=0;k<3;k++)a.push(o[k]+ax[k]*(x-.5)+ay[k]*(y-.5)+az[k]*(z-.5));a.push(u,.5,light)}});
+}
+function updateZombie(now,dt){
+  detectPose(now);
+  if(Math.hypot(...knock)>.2){
+    const mx=knock[0]*dt,mz=knock[1]*dt;
+    if(!solid(P.x+mx,P.y,P.z))P.x+=mx;if(!solid(P.x,P.y,P.z+mz))P.z+=mz;
+    knock=knock.map(v=>v*Math.exp(-5*dt));
+  }
+  $('hurt').style.opacity=now-lastHit<350?.45:0;
+  if(!zombie||now-zombie.seen>1500){zombie=null;return 0}
+  const Z=zombie,k=Math.min(1,dt*7);
+  /* justo despues del golpe el zombi se queda en su lugar para que se note el empujon */
+  if(now-lastHit>900){Z.x+=(Z.tx-Z.x)*k;Z.z+=(Z.tz-Z.z)*k}
+  Z.y+=(floorAt(Z.x,Z.z)-Z.y)*k;
+  const fw=norm([P.x-Z.x,0,P.z-Z.z]),rt=[fw[2],0,-fw[0]],up=[0,1,0];
+  const at=(r,h,d=0)=>[Z.x+rt[0]*r+fw[0]*d,Z.y+h,Z.z+rt[2]*r+fw[2]*d];
+  const sc=(v,s)=>v.map(q=>q*s),a=[];
+  for(const s of[-1,1])obox(a,at(s*.125,.375),sc(rt,.24),sc(up,.75),sc(fw,.25),12);
+  obox(a,at(0,1.125),sc(rt,.5),sc(up,.75),sc(fw,.25),10);
+  obox(a,at(0,1.75),sc(rt,.5),sc(up,.5),sc(fw,.5),11);
+  for(const s of[-1,1])obox(a,at(s*.11,1.8,.255),sc(rt,.11),sc(up,.07),sc(fw,.02),13);
+  /* brazo 11 = izquierdo de la persona, sale a la derecha de la imagen */
+  [1,-1].forEach((s,i)=>{
+    const d=Z.arms[i],dir=norm([0,1,2].map(n=>rt[n]*d[0]+up[n]*d[1]+fw[n]*d[2]));
+    const across=norm(cross(dir,Math.abs(dir[2]*fw[2]+dir[0]*fw[0])>.9?up:fw)),thick=cross(across,dir);
+    const sh=at(s*.375,1.38);
+    obox(a,sh.map((q,n)=>q+dir[n]*.3),sc(across,.23),sc(dir,.75),sc(thick,.23),11);
+  });
+  if(!zBuf)zBuf=gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER,zBuf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(a),gl.DYNAMIC_DRAW);
+  return a.length/6;
+}
+
+/* dibujo: cada ojo a una textura y luego a la pantalla */
+const quad=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,quad);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+const fbTex=texture(gl.LINEAR),fb=gl.createFramebuffer(),depth=gl.createRenderbuffer();
+let fw=0,fh=0;
+function resize(w,h){
+  if(w==fw&&h==fh)return;fw=w;fh=h;
+  gl.bindTexture(gl.TEXTURE_2D,fbTex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+  gl.bindRenderbuffer(gl.RENDERBUFFER,depth);gl.renderbufferStorage(gl.RENDERBUFFER,gl.DEPTH_COMPONENT16,w,h);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,fbTex,0);
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,depth);
+}
+const locP=gl.getAttribLocation(wp,'p'),locT=gl.getAttribLocation(wp,'t'),locM=gl.getUniformLocation(wp,'m'),locQ=gl.getAttribLocation(lp,'p'),locK=gl.getUniformLocation(lp,'k');
+let last=0;
+function frame(t){
+  requestAnimationFrame(frame);
+  const dt=Math.min(.04,(t-last)/1000||0);last=t;
+  const dpr=Math.min(devicePixelRatio||1,1.5),w=cv.clientWidth*dpr|0,h=cv.clientHeight*dpr|0;
+  if(cv.width!=w||cv.height!=h){cv.width=w;cv.height=h}
+  rot=camRot();const[f,s]=input(dt);physics(dt,f,s);
+  updateHands(t);const zN=updateZombie(t,dt),handN=buildHands();
+  const eyes=vr?2:1,ew=w/eyes|0,z=vr?size:1,vw=ew*z|0,vh=h*z|0;resize(vw,vh);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.disable(gl.SCISSOR_TEST);gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT);
+  const n=.05,far=100,tn=Math.tan(40*R),asp=vw/vh;
+  const proj=[1/(tn*asp),0,0,0, 0,1/tn,0,0, 0,0,-(far+n)/(far-n),-1, 0,0,-2*far*n/(far-n),0];
+  const inv=[rot[0],rot[4],rot[8],0, rot[1],rot[5],rot[9],0, rot[2],rot[6],rot[10],0, 0,0,0,1];
+  for(let e=0;e<eyes;e++){
+    const o=vr?(e?.032:-.032):0;
+    const tr=[1,0,0,0, 0,1,0,0, 0,0,1,0, -(P.x+rot[0]*o),-(P.y+1.6+rot[1]*o),-(P.z+rot[2]*o),1];
+    gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.disable(gl.SCISSOR_TEST);gl.viewport(0,0,vw,vh);
+    gl.enable(gl.DEPTH_TEST);gl.enable(gl.CULL_FACE);gl.clearColor(.55,.75,1,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(wp);gl.uniformMatrix4fv(locM,false,mul(proj,mul(inv,tr)));gl.bindTexture(gl.TEXTURE_2D,atlasTex);
+    gl.enableVertexAttribArray(locP);gl.enableVertexAttribArray(locT);
+    for(const c of chunks){gl.bindBuffer(gl.ARRAY_BUFFER,c.b);gl.vertexAttribPointer(locP,3,gl.FLOAT,false,24,0);gl.vertexAttribPointer(locT,3,gl.FLOAT,false,24,12);gl.drawArrays(gl.TRIANGLES,0,c.n)}
+    if(zN){
+      gl.disable(gl.CULL_FACE);
+      gl.bindBuffer(gl.ARRAY_BUFFER,zBuf);gl.vertexAttribPointer(locP,3,gl.FLOAT,false,24,0);gl.vertexAttribPointer(locT,3,gl.FLOAT,false,24,12);gl.drawArrays(gl.TRIANGLES,0,zN);
+    }
+    if(handN){
+      gl.clear(gl.DEPTH_BUFFER_BIT);gl.disable(gl.CULL_FACE);
+      gl.bindBuffer(gl.ARRAY_BUFFER,handBuf);gl.vertexAttribPointer(locP,3,gl.FLOAT,false,24,0);gl.vertexAttribPointer(locT,3,gl.FLOAT,false,24,12);gl.drawArrays(gl.TRIANGLES,0,handN);
+    }
+    gl.disableVertexAttribArray(locP);gl.disableVertexAttribArray(locT);
+    gl.bindFramebuffer(gl.FRAMEBUFFER,null);const shift=vr?(e?sep:-sep)*ew:0;
+    gl.enable(gl.SCISSOR_TEST);gl.scissor(e*ew,0,ew,h);gl.viewport(Math.round(e*ew+(ew-vw)/2+shift),Math.round((h-vh)/2),vw,vh);
+    if(vr){const hud=$(e?'h2':'h1');hud.style.left=(e*50+(e?sep:-sep)*50)+'%'}
+    gl.disable(gl.DEPTH_TEST);gl.disable(gl.CULL_FACE);
+    gl.useProgram(lp);gl.uniform1f(locK,vr?.12:0);gl.bindTexture(gl.TEXTURE_2D,fbTex);
+    gl.bindBuffer(gl.ARRAY_BUFFER,quad);gl.enableVertexAttribArray(locQ);gl.vertexAttribPointer(locQ,2,gl.FLOAT,false,0,0);
+    gl.drawArrays(gl.TRIANGLE_STRIP,0,4);gl.disableVertexAttribArray(locQ);
+  }
+  document.querySelectorAll('.hud span').forEach(e=>e.textContent=handMsg||(stepping()?'🚶 ':'')+'◀ '+NAMES[sel]+' ▶');
+}
+async function start(isVR){
+  vr=isVR;
+  if(isVR){
+    try{if(window.DeviceOrientationEvent&&DeviceOrientationEvent.requestPermission)await DeviceOrientationEvent.requestPermission()}catch(e){}
+    try{await document.documentElement.requestFullscreen()}catch(e){}
+    try{await screen.orientation.lock('landscape')}catch(e){}
+    try{await navigator.wakeLock.request('screen')}catch(e){}
+  }
+  startHands();
+  $('menu').style.display='none';$('pad').style.display='flex';
+  $('h1').style.display='block';
+  if(isVR)$('h2').style.display='block';else $('h1').style.width='100%';
+}
+$('vr').onclick=()=>start(true);$('flat').onclick=()=>start(false);
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
